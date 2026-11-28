@@ -1,0 +1,2 @@
+# deep-registration optional dependencies (install on top of existing PyTorch + OpenCV env)
+kornia>=0.7.3
