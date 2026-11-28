@@ -32,6 +32,9 @@
 | [`geometry_refine.py`](geometry_refine.py) | **核心几何引擎**：加权 Kabsch 3-DoF 刚体 / 4-DoF 相似 RANSAC + Huber IRLS、分爪刚体配准、Masked ECC、以及 **原图极性感知 2D 法向边缘 ICP（`PolarityEdgeICPRefiner`）** |
 | [`evaluate_registration.py`](evaluate_registration.py) | 一键实验命令行：支持 `init-templates`（生成模板）、`benchmark-synthetic`（亚像素/视差/变距定量实验）、`eval-dataset`（全量 400 张数据集评测与可视化） |
 | [`prepare_single_box.py`](prepare_single_box.py) | Track B 配套转换脚本：将 `tcp1`（原框）、`tcp2`（两条 `tcp2_blade` 刀刃线）、`tcp3`（自动合并双框）统一转换为 3 分类单框 YOLO 数据集 |
+| [`cpp/tcp_edge_icp_registrar.hpp`](cpp/tcp_edge_icp_registrar.hpp) | **C++17 + OpenCV 单头文件工程实现**：零第三方依赖（无需模型权重），包含多角度梯度粗搜、极性感知 2D 法向边缘 ICP 与三维阶差视差补偿 |
+| [`cpp/verify_cpp_tcp2.cpp`](cpp/verify_cpp_tcp2.cpp) | C++17 独立验证与接入示例（含 `CMakeLists.txt`，纯 CPU 实测约 `66 ms/帧`） |
+| [`results/REAL_DATA_REPORT.md`](results/REAL_DATA_REPORT.md) | 三类 TCP 合成基准 + 6 组真实 TCP2 多工位 Python/C++ 定量测试报告与原始 CSV/JSON 数据 |
 
 ---
 
