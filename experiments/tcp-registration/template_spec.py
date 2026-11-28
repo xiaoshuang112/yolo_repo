@@ -50,6 +50,7 @@ class RegistrationTemplate:
     tcp_full: np.ndarray                   # float64 (2,) in full_gray coordinates
     tcp_roi: np.ndarray                    # float64 (2,) in roi_gray coordinates
     split_parts: Optional[List[JawPartTemplate]] = None  # populated if jaw_a / jaw_b masks exist
+    z_parallax_kappa: float = 0.0          # dZ / Z_tcp step-height parallax factor between mask plane and protruding tip
 
 
 def _rasterize_shapes(
@@ -140,21 +141,34 @@ def _auto_coplanar_mask_from_legacy_shapes(
                 parts_out.append((name, pmask, pts.mean(axis=0)))
             return mask, parts_out
 
-        # Fallback if initialized from legacy 2 x tcp2_jaw_face: expand slightly toward the blade slot
         ordered = sorted(shapes, key=lambda s: shape_bounds(s)[0])
+        b_left, b_right = shape_bounds(ordered[0]), shape_bounds(ordered[1])
+        is_narrow_blade = max(b_left[2] - b_left[0], b_right[2] - b_right[0]) < 45.0
         parts_out = []
         for idx, (name, s) in enumerate(zip(("jaw_a", "jaw_b"), ordered[:2])):
             x1, y1, x2, y2 = shape_bounds(s)
-            y_min = max(0, int(round(y1 * sy - top - 25 * sy)))
-            y_max = min(h, int(round(y2 * sy - top + 25 * sy)))
-            if idx == 0:
-                xa = max(0, int(round(x1 * sx - left - 42 * sx)))
-                xb = min(w, int(round(x2 * sx - left + 16 * sx)))
-                anchor_x = (x1 - 23.0) * sx - left  # approximate true left blade ridge
+            y_min = max(0, int(round((y1 - 22.0) * sy - top)))
+            y_max = min(h, int(round((y2 + 22.0) * sy - top)))
+            if is_narrow_blade:
+                # Shape is already on the true razor blade! Cover coplanar jaw finger (outer lip + blade + inner block)
+                bx_orig = 0.5 * (x1 + x2)
+                if idx == 0:
+                    xa = max(0, int(round((bx_orig - 75.0) * sx - left)))
+                    xb = min(w, int(round((bx_orig + 135.0) * sx - left)))
+                else:
+                    xa = max(0, int(round((bx_orig - 135.0) * sx - left)))
+                    xb = min(w, int(round((bx_orig + 55.0) * sx - left)))
+                anchor_x = bx_orig * sx - left
             else:
-                xa = max(0, int(round(x1 * sx - left - 16 * sx)))
-                xb = min(w, int(round(x2 * sx - left + 42 * sx)))
-                anchor_x = (x2 + 9.0) * sx - left   # approximate true right blade ridge
+                # Legacy wide inner-block annotation fallback
+                if idx == 0:
+                    xa = max(0, int(round((x1 - 42.0) * sx - left)))
+                    xb = min(w, int(round((x2 + 16.0) * sx - left)))
+                    anchor_x = (x1 - 21.0) * sx - left
+                else:
+                    xa = max(0, int(round((x1 - 16.0) * sx - left)))
+                    xb = min(w, int(round((x2 + 42.0) * sx - left)))
+                    anchor_x = (x2 + 21.0) * sx - left
             pmask = np.zeros((h, w), dtype=np.uint8)
             cv2.rectangle(pmask, (xa, y_min), (xb, y_max), 255, thickness=-1)
             mask = cv2.bitwise_or(mask, pmask)
@@ -259,6 +273,7 @@ def load_registration_template(
                 tcp_roi = 0.5 * (split_parts[0].anchor_roi + split_parts[1].anchor_roi)
                 tcp_full = tcp_roi + np.array([left, top], dtype=np.float64)
 
+    kappa = float(ann.get("flags", {}).get("z_parallax_kappa", 0.0))
     return RegistrationTemplate(
         tcp_type=tcp_type,
         image_path=image_path,
@@ -269,6 +284,7 @@ def load_registration_template(
         tcp_full=tcp_full,
         tcp_roi=tcp_roi,
         split_parts=split_parts,
+        z_parallax_kappa=kappa,
     )
 
 

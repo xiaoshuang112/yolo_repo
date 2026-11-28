@@ -351,9 +351,10 @@ def cmd_eval_dataset(args: argparse.Namespace) -> None:
             allow_scale=args.allow_scale,
             refine_mode=args.refine,
             split_jaw_mode=args.split_jaws,
+            z_parallax_kappa=args.z_parallax_kappa,
         )
 
-        errs_coarse, errs_final, latencies_ms = [], [], []
+        errs_coarse, errs_final, errs_verified_final, latencies_ms = [], [], [], []
         success_cnt = 0
 
         for idx, (img_path, json_path) in enumerate(pairs):
@@ -375,6 +376,8 @@ def cmd_eval_dataset(args: argparse.Namespace) -> None:
                 success_cnt += 1
                 errs_coarse.append(err_c)
                 errs_final.append(err_f)
+                if gt_note != "legacy_tcp2_inner_block_approx" and img_path != tmpl.image_path:
+                    errs_verified_final.append(err_f)
 
             csv_rows.append({
                 "tcp": tcp_type,
@@ -402,10 +405,12 @@ def cmd_eval_dataset(args: argparse.Namespace) -> None:
         summary["by_tcp"][tcp_type] = {
             "total_samples": len(pairs),
             "template_image": tmpl.image_path.name,
+            "z_parallax_kappa": registrar.z_parallax_kappa,
             "success_rate": round(success_cnt / max(len(pairs), 1), 4),
             "mean_latency_ms": round(float(np.mean(latencies_ms)), 2),
-            "coarse_error_4k_px": _summarize_errors(errs_coarse),
-            "final_error_4k_px": _summarize_errors(errs_final),
+            "coarse_error_all_4k_px": _summarize_errors(errs_coarse),
+            "final_error_all_4k_px": _summarize_errors(errs_final),
+            "final_error_heldout_verified_gt_4k_px": _summarize_errors(errs_verified_final),
         }
 
     csv_path = out_dir / "per_sample_metrics.csv"
@@ -446,6 +451,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--refine", default="edge_icp", choices=["edge_icp", "ecc", "none"])
     p_eval.add_argument("--allow-scale", action="store_true", help="Use 4-DoF Similarity instead of 3-DoF Rigid")
     p_eval.add_argument("--split-jaws", action="store_true", help="Register left/right (or top/bottom) jaws independently")
+    p_eval.add_argument("--z-parallax-kappa", type=float, default=None,
+                        help="3D step-height parallax factor dZ/Z_tip (e.g. 0.0185 for TCP2 protruding blades)")
     p_eval.add_argument("--no-mask", action="store_true", help="Ablation: disable coplanar mask")
     p_eval.add_argument("--max-vis", type=int, default=15, help="Max visual overlays saved per TCP")
     p_eval.set_defaults(func=cmd_eval_dataset)

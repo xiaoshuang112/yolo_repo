@@ -87,7 +87,9 @@ class XFeatStarMatcher:
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.max_side = max_side
         self.top_k = top_k
-        self.xfeat = torch.hub.load(repo_or_dir, "XFeat", pretrained=True, source=source)
+        self.xfeat = torch.hub.load(
+            repo_or_dir, "XFeat", pretrained=True, source=source, trust_repo=True
+        )
         self.xfeat = self.xfeat.to(self.device).eval()
 
     def match(self, ref_gray: np.ndarray, qry_gray: np.ndarray,

@@ -163,7 +163,11 @@ def extract_gt_tcp_from_labelme(
             return np.array([cx, cy], dtype=np.float64), "tcp3_dual_jaw_merged"
         cx = 0.25 * (b0[0] + b0[2] + b1[0] + b1[2]) * sx
         cy = 0.25 * (b0[1] + b0[3] + b1[1] + b1[3]) * sy
-        note = "legacy_tcp2_inner_block_approx" if lbl == "tcp2_jaw_face" else "dual_box_midpoint"
+        max_w_orig = max(b0[2] - b0[0], b1[2] - b1[0])
+        if lbl == "tcp2_jaw_face":
+            note = "tcp2_true_blade_boxes" if max_w_orig < 45.0 else "legacy_tcp2_inner_block_approx"
+        else:
+            note = "dual_box_midpoint"
         return np.array([cx, cy], dtype=np.float64), note
 
     raise ValueError(f"Unsupported object shape count ({len(objs)}) for {tcp_type}")

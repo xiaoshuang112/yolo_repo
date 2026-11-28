@@ -348,6 +348,7 @@ class TemplateRegistrar:
         ransac_thresh: float = 2.5,
         refine_mode: str = "edge_icp",
         split_jaw_mode: bool = False,
+        z_parallax_kappa: Optional[float] = None,
     ):
         self.template = template
         self.matcher = matcher
@@ -355,12 +356,35 @@ class TemplateRegistrar:
         self.ransac_thresh = ransac_thresh
         self.refine_mode = refine_mode.lower()
         self.split_jaw_mode = split_jaw_mode and bool(template.split_parts)
+        self.z_parallax_kappa = (
+            float(z_parallax_kappa) if z_parallax_kappa is not None else float(template.z_parallax_kappa)
+        )
         self.edge_refiner = PolarityEdgeICPRefiner(template.roi_gray, template.coplanar_mask_roi)
         self.part_edge_refiners = (
             [PolarityEdgeICPRefiner(template.roi_gray, p.mask_roi, max_points=700) for p in template.split_parts]
             if self.split_jaw_mode and template.split_parts
             else []
         )
+
+    def _project_point_full(
+        self,
+        mat_roi_to_roi: np.ndarray,
+        q_offset: np.ndarray,
+        pt_ref_roi: np.ndarray,
+        optical_center: np.ndarray,
+    ) -> np.ndarray:
+        """Map a reference point in template ROI to query full-image coordinates,
+        accounting for 3D step-height parallax kappa = dZ / Z_tip when non-zero."""
+        kappa = self.z_parallax_kappa
+        if abs(kappa) < 1e-9:
+            return (mat_roi_to_roi[:, :2] @ pt_ref_roi) + mat_roi_to_roi[:, 2] + q_offset
+
+        ref_offset = np.array(self.template.roi_xyxy[:2], dtype=np.float64)
+        p_tip_ref_full = pt_ref_roi + ref_offset
+        p_surf_ref_full = optical_center + (p_tip_ref_full - optical_center) / (1.0 + kappa)
+        p_surf_ref_roi = p_surf_ref_full - ref_offset
+        p_surf_qry_full = (mat_roi_to_roi[:, :2] @ p_surf_ref_roi) + mat_roi_to_roi[:, 2] + q_offset
+        return optical_center + (1.0 + kappa) * (p_surf_qry_full - optical_center)
 
     def _register_single_mask(
         self,
@@ -414,6 +438,7 @@ class TemplateRegistrar:
         qr, qb = min(qry_full_gray.shape[1], qr), min(qry_full_gray.shape[0], qb)
         qry_roi = qry_full_gray[qt:qb, ql:qr]
         q_offset = np.array([ql, qt], dtype=np.float64)
+        opt_center = np.array([qry_full_gray.shape[1] * 0.5, qry_full_gray.shape[0] * 0.5], dtype=np.float64)
 
         match_out = self.matcher.match(self.template.roi_gray, qry_roi, ref_mask=self.template.coplanar_mask_roi)
 
@@ -431,16 +456,16 @@ class TemplateRegistrar:
                         len(match_out.pts_ref), total_inl, float("inf"), False, 0, float("inf"),
                         message=f"Failed to register split part {part.name}",
                     )
-                coarse_anchors.append((c_mat[:, :2] @ part.anchor_roi) + c_mat[:, 2])
-                refined_anchors.append((r_mat[:, :2] @ part.anchor_roi) + r_mat[:, 2])
+                coarse_anchors.append(self._project_point_full(c_mat, q_offset, part.anchor_roi, opt_center))
+                refined_anchors.append(self._project_point_full(r_mat, q_offset, part.anchor_roi, opt_center))
                 total_inl += ninl
                 max_rmse = max(max_rmse, rmse)
                 total_icp_inl += icp_inl
                 max_icp_res = max(max_icp_res, icp_res if np.isfinite(icp_res) else 0.0)
                 last_mat = r_mat
 
-            tcp_coarse = 0.5 * (coarse_anchors[0] + coarse_anchors[1]) + q_offset
-            tcp_final = 0.5 * (refined_anchors[0] + refined_anchors[1]) + q_offset
+            tcp_coarse = 0.5 * (coarse_anchors[0] + coarse_anchors[1])
+            tcp_final = 0.5 * (refined_anchors[0] + refined_anchors[1])
             lin = last_mat[:, :2]
             scale = float(np.sqrt(0.5 * np.sum(lin ** 2)))
             ang = float(np.rad2deg(np.arctan2(lin[1, 0], lin[0, 0])))
@@ -460,8 +485,8 @@ class TemplateRegistrar:
                 message="Insufficient inliers for rigid transform",
             )
 
-        tcp_coarse = (c_mat[:, :2] @ self.template.tcp_roi) + c_mat[:, 2] + q_offset
-        tcp_final = (r_mat[:, :2] @ self.template.tcp_roi) + r_mat[:, 2] + q_offset
+        tcp_coarse = self._project_point_full(c_mat, q_offset, self.template.tcp_roi, opt_center)
+        tcp_final = self._project_point_full(r_mat, q_offset, self.template.tcp_roi, opt_center)
         lin = r_mat[:, :2]
         scale = float(np.sqrt(0.5 * np.sum(lin ** 2)))
         ang = float(np.rad2deg(np.arctan2(lin[1, 0], lin[0, 0])))
