@@ -1,0 +1,7 @@
+pose_id,image,role,gt_x_4k,gt_y_4k,loftr_nomask_err_px,loftr_mask_k0_err_px,loftr_icp_3d_pred_x,loftr_icp_3d_pred_y,loftr_icp_3d_err_px,xfeat_icp_3d_err_px,py_edgetmpl_icp_3d_err_px,cpp_edgetmpl_icp_3d_pred_x,cpp_edgetmpl_icp_3d_pred_y,cpp_edgetmpl_icp_3d_err_px,cpp_cpu_latency_ms
+P1,capture_20261119_192710_796_8b5716bf_fused.png,template,2769.097,2123.806,0.1037,0.0585,2768.904,2123.899,0.2134,0.2134,0.2134,2768.99,2123.93,0.17,70.05
+P2,capture_20261119_192726_466_ef526e6c_fused.png,heldout_verified_blade_gt,2770.61,1570.344,61.1159,6.5588,2770.24,1569.54,0.8847,0.8847,0.8847,2770.46,1569.65,0.71,64.77
+P3,capture_20261119_192741_436_66f3e231_fused.png,heldout_verified_blade_gt,2774.28,1018.959,115.0087,13.6709,2772.221,1015.306,4.1938,4.1938,4.1938,2772.54,1015.45,3.91,65.62
+P4,capture_20261119_192807_308_884a3246_fused.png,heldout_verified_blade_gt,2026.836,2122.76,14.9641,13.8758,2028.262,2121.38,1.9848,1.9848,1.9848,2028.66,2121.5,2.22,64.67
+P5,capture_20261119_192822_990_26964bb1_fused.png,heldout_verified_blade_gt,2029.889,1562.831,16.8708,16.7912,2029.941,1566.403,3.5725,3.5725,3.5725,2030.29,1566.52,3.71,67.22
+P6,capture_20261119_192838_725_83c2e9d7_fused.png,unrelabeled_legacy_block,2034.25,1027.75,10.7107,10.7021,2031.873,1012.537,15.398,15.398,15.398,2032.2,1012.15,15.73,64.9
