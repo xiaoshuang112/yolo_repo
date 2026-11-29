@@ -201,8 +201,9 @@ class PolarityEdgeICPRefiner:
         self,
         qry_gray: np.ndarray,
         init_matrix: np.ndarray,
-        radii: Tuple[int, ...] = (10, 8, 6, 5, 4, 3, 3, 2),
+        radii: Tuple[int, ...] = (12, 10, 8, 6, 5, 4, 3, 3, 2),
         min_grad_response: float = 10.0,
+        allow_scale: bool = False,
     ) -> Tuple[np.ndarray, int, float]:
         """Refine 2x3 transform on qry_gray. Returns (refined_2x3, num_inliers, median_abs_residual_px)."""
         if len(self.points) < 20:
@@ -222,7 +223,7 @@ class PolarityEdgeICPRefiner:
 
         for radius in radii:
             q_pts = scale * (self.points @ rot.T) + trans[None, :]
-            q_nrm = self.points @ np.zeros((2, 2)) + (self.normals @ rot.T)
+            q_nrm = self.normals @ rot.T
 
             # Discard points falling near or outside query ROI borders
             inside = (
@@ -268,40 +269,51 @@ class PolarityEdgeICPRefiner:
             centroid = p_v.mean(axis=0)
             rel = p_v - centroid[None, :]
 
-            # Linearized SE(2) normal equation: [ -nx*dy + ny*dx, nx, ny ] @ [dtheta, dtx, dty]^T = lam
-            a_mat = np.column_stack([
-                -n_v[:, 0] * rel[:, 1] + n_v[:, 1] * rel[:, 0],
-                n_v[:, 0],
-                n_v[:, 1],
-            ])
+            if allow_scale:
+                # Linearized Sim(2) normal equation: [ -nx*dy + ny*dx, nx, ny, nx*dx + ny*dy ] @ [dtheta, dtx, dty, dlog_s]^T = lam
+                a_mat = np.column_stack([
+                    -n_v[:, 0] * rel[:, 1] + n_v[:, 1] * rel[:, 0],
+                    n_v[:, 0],
+                    n_v[:, 1],
+                    n_v[:, 0] * rel[:, 0] + n_v[:, 1] * rel[:, 1],
+                ])
+                reg_diag = np.diag([1e-6, 1e-6, 1e-6, 1e-4])
+            else:
+                # Linearized SE(2) normal equation: [ -nx*dy + ny*dx, nx, ny ] @ [dtheta, dtx, dty]^T = lam
+                a_mat = np.column_stack([
+                    -n_v[:, 0] * rel[:, 1] + n_v[:, 1] * rel[:, 0],
+                    n_v[:, 0],
+                    n_v[:, 1],
+                ])
+                reg_diag = np.diag([1e-6, 1e-6, 1e-6])
 
             # 2-pass Huber IRLS to reject occluded/overexposed boundary outliers (e.g. TCP3 bottom-left)
             huber_k = max(0.6, radius * 0.35)
             w = np.clip(f_0 / np.percentile(f_0, 90), 0.2, 1.5)
-            delta = np.zeros(3, dtype=np.float64)
+            delta = np.zeros(a_mat.shape[1], dtype=np.float64)
             for _ in range(2):
                 res = lam - a_mat @ delta
                 hw = np.where(np.abs(res) <= huber_k, 1.0, huber_k / np.maximum(np.abs(res), 1e-6))
                 ww = w * hw
-                ata = (a_mat * ww[:, None]).T @ a_mat + np.diag([1e-6, 1e-6, 1e-6])
+                ata = (a_mat * ww[:, None]).T @ a_mat + reg_diag
                 atb = (a_mat * ww[:, None]).T @ lam
                 delta = np.linalg.solve(ata, atb)
 
             dtheta, dtx, dty = float(delta[0]), float(delta[1]), float(delta[2])
             dtheta = float(np.clip(dtheta, np.deg2rad(-3.0), np.deg2rad(3.0)))
+            ds = float(np.exp(np.clip(delta[3], -0.05, 0.05))) if allow_scale else 1.0
             c, s = float(np.cos(dtheta)), float(np.sin(dtheta))
             d_rot = np.array([[c, -s], [s, c]], dtype=np.float64)
 
+            scale = float(np.clip(scale * ds, 0.85, 1.15))
             rot = d_rot @ rot
-            trans = d_rot @ (trans - centroid) + centroid + np.array([dtx, dty], dtype=np.float64)
+            trans = ds * (d_rot @ (trans - centroid)) + centroid + np.array([dtx, dty], dtype=np.float64)
             final_res = np.abs(lam - a_mat @ delta)
             last_inliers = int((final_res <= 1.5).sum())
             last_res = float(np.median(final_res))
-            if abs(dtheta) < 1e-5 and math.hypot(dtx, dty) < 0.01 and radius <= 3:
+            if abs(dtheta) < 1e-5 and math.hypot(dtx, dty) < 0.01 and abs(ds - 1.0) < 1e-4 and radius <= 3:
                 break
 
-        import math as _m  # local alias safety
-        _ = _m
         refined = np.hstack([scale * rot, trans[:, None]])
         return refined, last_inliers, last_res
 
@@ -420,7 +432,7 @@ class TemplateRegistrar:
         refined_mat = coarse_mat.copy()
         icp_inl, icp_res = 0, float("inf")
         if self.refine_mode == "edge_icp":
-            refined_mat, icp_inl, icp_res = edge_refiner.refine(qry_roi, coarse_mat)
+            refined_mat, icp_inl, icp_res = edge_refiner.refine(qry_roi, coarse_mat, allow_scale=self.allow_scale)
         elif self.refine_mode == "ecc":
             refined_mat = refine_masked_ecc(self.template.roi_gray, qry_roi, mask_roi, coarse_mat)
 

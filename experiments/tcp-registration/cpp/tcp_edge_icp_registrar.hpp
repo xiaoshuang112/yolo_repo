@@ -23,6 +23,7 @@ struct TemplateConfig {
     std::vector<cv::Rect> coplanar_rects_full;// Coplanar foreground rectangles in full camera coordinates
     cv::Mat custom_mask_roi;                  // Optional custom uint8 mask in search_roi space (overrides rects)
     double z_parallax_kappa = 0.0;            // Step-height parallax factor dZ / Z_tip (e.g. 0.0185 for TCP2)
+    bool allow_scale = true;                  // Enable 4-DoF Sim(2) scale refinement for Z-height poses (e.g. P10)
     double angle_range_deg = 6.0;             // Coarse angular search range [-angle_range_deg, +angle_range_deg]
     double angle_step_deg = 1.0;              // Coarse angular step in degrees
     int coarse_max_side = 192;                // Max side for Stage-1 coarse search (Stage-2 refines at 1x full res)
@@ -34,6 +35,7 @@ struct RegistrationResult {
     cv::Point2d tcp_coarse_full{0.0, 0.0};
     cv::Matx23d matrix_roi_to_roi = cv::Matx23d::eye();
     double angle_deg = 0.0;
+    double scale = 1.0;
     double coarse_score = 0.0;
     int icp_inliers = 0;
     double icp_median_residual_px = 1e9;
@@ -97,6 +99,7 @@ public:
         out.tcp_coarse_full = projectPointFull(coarse_mat, q_offset, tcp_ref_roi_, opt_center);
         out.tcp_full = projectPointFull(refined_mat, q_offset, tcp_ref_roi_, opt_center);
         out.matrix_roi_to_roi = refined_mat;
+        out.scale = std::hypot(refined_mat(0, 0), refined_mat(1, 0));
         out.angle_deg = std::atan2(refined_mat(1, 0), refined_mat(0, 0)) * (180.0 / CV_PI);
         out.coarse_score = coarse_score;
         out.icp_inliers = icp_inliers;
@@ -320,10 +323,15 @@ private:
         const int hq = qry_roi_gray.rows;
         const int wq = qry_roi_gray.cols;
 
-        cv::Matx22d rot(init_mat(0, 0), init_mat(0, 1), init_mat(1, 0), init_mat(1, 1));
+        double scale = std::hypot(init_mat(0, 0), init_mat(1, 0));
+        if (scale < 1e-6) scale = 1.0;
+        cv::Matx22d rot(
+            init_mat(0, 0) / scale, init_mat(0, 1) / scale,
+            init_mat(1, 0) / scale, init_mat(1, 1) / scale
+        );
         cv::Vec2d trans(init_mat(0, 2), init_mat(1, 2));
 
-        const int radii[] = {10, 8, 6, 5, 4, 3, 3, 2};
+        const int radii[] = {12, 10, 8, 6, 5, 4, 3, 3, 2};
         const float min_grad = 10.0f;
 
         out_inliers = 0;
@@ -342,8 +350,8 @@ private:
             profile.resize(span);
 
             for (const auto& ep : edge_pts_) {
-                double qx = rot(0, 0) * ep.x + rot(0, 1) * ep.y + trans[0];
-                double qy = rot(1, 0) * ep.x + rot(1, 1) * ep.y + trans[1];
+                double qx = scale * (rot(0, 0) * ep.x + rot(0, 1) * ep.y) + trans[0];
+                double qy = scale * (rot(1, 0) * ep.x + rot(1, 1) * ep.y) + trans[1];
                 if (qx < radius + 2 || qx >= wq - radius - 2 || qy < radius + 2 || qy >= hq - radius - 2) {
                     continue;
                 }
@@ -394,33 +402,56 @@ private:
             double p90 = std::max(1.0, peaks[p90_idx]);
 
             double huber_k = std::max(0.6, radius * 0.35);
-            cv::Vec3d delta(0.0, 0.0, 0.0);
+            cv::Vec4d delta(0.0, 0.0, 0.0, 0.0);
 
-            for (int irls = 0; irls < 2; ++irls) {
-                cv::Matx33d ata = cv::Matx33d::diag(cv::Vec3d(1e-6, 1e-6, 1e-6));
-                cv::Vec3d atb(0.0, 0.0, 0.0);
-                for (const auto& o : obs) {
-                    double rx = o.px - cx;
-                    double ry = o.py - cy;
-                    cv::Vec3d a(-o.nx * ry + o.ny * rx, o.nx, o.ny);
-                    double res = o.lam - a.dot(delta);
-                    double w_grad = std::clamp(o.peak / p90, 0.2, 1.5);
-                    double w_hub = (std::abs(res) <= huber_k) ? 1.0 : (huber_k / std::max(std::abs(res), 1e-6));
-                    double w = w_grad * w_hub;
-                    ata += w * (a * a.t());
-                    atb += (w * o.lam) * a;
+            if (cfg_.allow_scale) {
+                for (int irls = 0; irls < 2; ++irls) {
+                    cv::Matx44d ata = cv::Matx44d::diag(cv::Vec4d(1e-6, 1e-6, 1e-6, 1e-4));
+                    cv::Vec4d atb(0.0, 0.0, 0.0, 0.0);
+                    for (const auto& o : obs) {
+                        double rx = o.px - cx;
+                        double ry = o.py - cy;
+                        cv::Vec4d a(-o.nx * ry + o.ny * rx, o.nx, o.ny, o.nx * rx + o.ny * ry);
+                        double res = o.lam - a.dot(delta);
+                        double w_grad = std::clamp(o.peak / p90, 0.2, 1.5);
+                        double w_hub = (std::abs(res) <= huber_k) ? 1.0 : (huber_k / std::max(std::abs(res), 1e-6));
+                        double w = w_grad * w_hub;
+                        ata += w * (a * a.t());
+                        atb += (w * o.lam) * a;
+                    }
+                    cv::solve(ata, atb, delta, cv::DECOMP_CHOLESKY);
                 }
-                cv::solve(ata, atb, delta, cv::DECOMP_CHOLESKY);
+            } else {
+                cv::Vec3d d3(0.0, 0.0, 0.0);
+                for (int irls = 0; irls < 2; ++irls) {
+                    cv::Matx33d ata = cv::Matx33d::diag(cv::Vec3d(1e-6, 1e-6, 1e-6));
+                    cv::Vec3d atb(0.0, 0.0, 0.0);
+                    for (const auto& o : obs) {
+                        double rx = o.px - cx;
+                        double ry = o.py - cy;
+                        cv::Vec3d a(-o.nx * ry + o.ny * rx, o.nx, o.ny);
+                        double res = o.lam - a.dot(d3);
+                        double w_grad = std::clamp(o.peak / p90, 0.2, 1.5);
+                        double w_hub = (std::abs(res) <= huber_k) ? 1.0 : (huber_k / std::max(std::abs(res), 1e-6));
+                        double w = w_grad * w_hub;
+                        ata += w * (a * a.t());
+                        atb += (w * o.lam) * a;
+                    }
+                    cv::solve(ata, atb, d3, cv::DECOMP_CHOLESKY);
+                }
+                delta = cv::Vec4d(d3[0], d3[1], d3[2], 0.0);
             }
 
             double dtheta = std::clamp(delta[0], -3.0 * CV_PI / 180.0, 3.0 * CV_PI / 180.0);
             double dtx = delta[1], dty = delta[2];
+            double ds = cfg_.allow_scale ? std::exp(std::clamp(delta[3], -0.05, 0.05)) : 1.0;
             double c = std::cos(dtheta), s = std::sin(dtheta);
             cv::Matx22d d_rot(c, -s, s, c);
 
+            scale = std::clamp(scale * ds, 0.85, 1.15);
             rot = d_rot * rot;
             cv::Vec2d cent(cx, cy);
-            trans = d_rot * (trans - cent) + cent + cv::Vec2d(dtx, dty);
+            trans = ds * (d_rot * (trans - cent)) + cent + cv::Vec2d(dtx, dty);
 
             std::vector<double> abs_res;
             abs_res.reserve(obs.size());
@@ -428,7 +459,7 @@ private:
             for (const auto& o : obs) {
                 double rx = o.px - cx;
                 double ry = o.py - cy;
-                cv::Vec3d a(-o.nx * ry + o.ny * rx, o.nx, o.ny);
+                cv::Vec4d a(-o.nx * ry + o.ny * rx, o.nx, o.ny, o.nx * rx + o.ny * ry);
                 double r_val = std::abs(o.lam - a.dot(delta));
                 abs_res.push_back(r_val);
                 if (r_val <= 1.5) ++inl;
@@ -438,12 +469,15 @@ private:
             std::nth_element(abs_res.begin(), abs_res.begin() + mid, abs_res.end());
             out_median_res = abs_res[mid];
 
-            if (std::abs(dtheta) < 1e-5 && std::hypot(dtx, dty) < 0.01 && radius <= 3) {
+            if (std::abs(dtheta) < 1e-5 && std::hypot(dtx, dty) < 0.01 && std::abs(ds - 1.0) < 1e-4 && radius <= 3) {
                 break;
             }
         }
 
-        return cv::Matx23d(rot(0, 0), rot(0, 1), trans[0], rot(1, 0), rot(1, 1), trans[1]);
+        return cv::Matx23d(
+            scale * rot(0, 0), scale * rot(0, 1), trans[0],
+            scale * rot(1, 0), scale * rot(1, 1), trans[1]
+        );
     }
 
     cv::Point2d projectPointFull(
